@@ -167,3 +167,102 @@ def test_alerts():
     # ...but not early in a chase, where 12 dots only lift the rate by ~1
     early = [make_delivery(i // 6, "A", "B", "X", 0) for i in range(14)]
     assert not any(x["type"] == "rrr" for x in match_alerts(early, target=180))
+
+
+# --------------------------------------------------------------------------
+# Laws of cricket in the live engine
+# --------------------------------------------------------------------------
+from src.engine.match_state import (available_batters, max_overs_per_bowler, phase_name,  # noqa: E402
+                                    valid_dismissals)
+
+
+def _over(o, bowler, n=6, batter="A", non="B"):
+    return [make_delivery(o, batter, non, bowler, 0) for _ in range(n)]
+
+
+def test_no_part_of_consecutive_overs():
+    # X starts over 1, gets injured after 2 balls, Y finishes it: neither may bowl over 2
+    d = _over(0, "X", 2) + _over(0, "Y", 4)
+    s = innings_state(d)
+    assert s.over_complete and s.last_over_bowlers == {"X", "Y"}
+    assert eligible_bowlers(s, ["X", "Y", "Z"]) == ["Z"]
+    # mid-over: options for the *following* over exclude everyone bowling the current one
+    s2 = innings_state(_over(0, "Z") + _over(1, "X", 3))
+    assert not s2.over_complete and eligible_bowlers(s2, ["X", "Y", "Z"]) == ["Y", "Z"]  # Z bowled over 1, not over 2
+
+
+def test_over_limit_one_fifth():
+    assert max_overs_per_bowler(20) == 4 and max_overs_per_bowler(12) == 3 and max_overs_per_bowler(7) == 2
+    d = []
+    for o in range(0, 8, 2):
+        d += _over(o, "X") + _over(o + 1, "Y")
+    s = innings_state(d)
+    assert s.bowler_overs["X"] == 4 and "X" not in eligible_bowlers(s, ["X", "Z"])
+    s12 = innings_state(d[:36], total_overs=12)  # 3 overs each in a 12-over game
+    assert s12.bowler_overs["X"] == 3 and "X" not in eligible_bowlers(s12, ["X", "Z"])
+    assert s12.max_balls == 72
+
+
+def test_reduced_over_phases():
+    assert [phase_name(o) for o in (0, 5, 6, 14, 15, 19)] == ["Powerplay"] * 2 + ["Middle"] * 2 + ["Death"] * 2
+    assert phase_name(2, 10) == "Powerplay" and phase_name(3, 10) == "Middle" and phase_name(8, 10) == "Death"
+
+
+def test_free_hit_rules():
+    s = innings_state([make_delivery(0, "A", "B", "X", 0, "noballs", 1)])
+    assert s.free_hit and s.legal_balls == 0
+    assert valid_dismissals(None, free_hit=True) == ["run out", "retired hurt", "retired out", "obstructing the field"]
+    # free hit carries over a wide, ends after a legal delivery
+    s = innings_state([make_delivery(0, "A", "B", "X", 0, "noballs", 1), make_delivery(0, "A", "B", "X", 0, "wides", 1)])
+    assert s.free_hit
+    s = innings_state([make_delivery(0, "A", "B", "X", 0, "noballs", 1), make_delivery(0, "A", "B", "X", 2)])
+    assert not s.free_hit
+    assert "stumped" in valid_dismissals("wides") and "caught" not in valid_dismissals("wides")
+    assert "bowled" not in valid_dismissals("noballs") and "run out" in valid_dismissals("noballs")
+
+
+def test_noball_and_wide_accounting():
+    nb = make_delivery(0, "A", "B", "X", 4, "noballs", 1)
+    assert nb["total_run"] == 5 and nb["bowler_runs"] == 5 and nb["ball_faced"] and not nb["legal_ball"]
+    nbb = make_delivery(0, "A", "B", "X", 0, "noballs", 3)   # no-ball + 2 byes
+    assert nbb["bowler_runs"] == 1 and nbb["total_run"] == 3
+    wd = make_delivery(0, "A", "B", "X", 3, "wides", 5)      # bat runs impossible off a wide
+    assert wd["batsman_run"] == 0 and wd["bowler_runs"] == 5 and not wd["ball_faced"]
+    # strike: a single off a no-ball crosses; a wide to the boundary (5 wd) does not
+    assert innings_state([make_delivery(0, "A", "B", "X", 1, "noballs", 1)]).striker == "B"
+    assert innings_state([make_delivery(0, "A", "B", "X", 0, "wides", 5)]).striker == "A"
+    assert innings_state([make_delivery(0, "A", "B", "X", 0, "wides", 2)]).striker == "B"
+
+
+def test_caught_new_batter_on_strike():
+    d = [make_delivery(0, "A", "B", "X", 0, is_wicket=True, kind="caught")]
+    s = innings_state(d)
+    assert s.striker is None and s.non_striker == "B"          # incoming batter faces
+    # caught on the last ball of the over: the over ends, so the new batter is at the non-striker's end
+    d = _over(0, "X", 5) + [make_delivery(0, "A", "B", "X", 0, is_wicket=True, kind="caught")]
+    s = innings_state(d)
+    assert s.striker == "B" and s.non_striker is None
+
+
+def test_retired_hurt_can_resume():
+    d = [make_delivery(0, "A", "B", "X", 0, is_wicket=True, kind="retired hurt")]
+    s = innings_state(d)
+    assert s.wkts == 0 and "A" in s.retired and "A" not in s.out
+    assert "A" in available_batters(s, ["A", "B", "C"]) and "C" in available_batters(s, ["A", "B", "C"])
+    s = innings_state(d + [make_delivery(0, "C", "B", "X", 1), make_delivery(0, "B", "C", "X", 0, is_wicket=True,
+                                                                               kind="bowled"),
+                           make_delivery(0, "A", "C", "X", 0)])
+    assert "A" not in s.retired and s.wkts == 1
+
+
+def test_seven_ball_over_from_data(t):
+    b = t["balls"]
+    inn = b[(b.match_id == 392198) & (b.innings == 2)]
+    s = innings_state(inn[inn.over <= 10], 2)
+    assert s.bowler_overs["A Mishra"] <= 4
+    assert s.legal_balls == 66  # 11 overs, the umpire's 7th ball not counted
+
+
+def test_xi_empty_squad(t):
+    r = recommend_xi(t, [], "GT", None, "2022-03-01")
+    assert r.xi.empty and r.warnings

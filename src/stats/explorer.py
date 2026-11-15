@@ -1,6 +1,7 @@
 """Module 1: player scouting explorer, profiles, comparison and leaderboards."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -48,12 +49,26 @@ def scouting_table(t: dict, f: Filters | None = None, roles: list[str] | None = 
     if active_only:
         df = df[df["last_season"] == matches.season.max()]
     df = df[(df["bat_balls"] > 0) | (df["bowl_balls"] > 0) | (df["matches"] > 0)]
-    return df.reset_index(drop=True)
+    return _int_counts(df).reset_index(drop=True)
+
+
+_COUNT = re.compile(r"^(bat|bowl)_(inns|runs|balls|outs|not_outs|fours|sixes|dots|s30|s50|s100|hs|out_.*|"
+                    r"balls_.*|runs_in_.*|wkts.*|maidens|hauls_.*|wides|noballs|boundaries|wkt_.*)$|"
+                    r"^(matches|results|wins|pom|catches|run_outs|stumpings|dismissals|first_season|last_season)$")
+
+
+def _int_counts(df: pd.DataFrame) -> pd.DataFrame:
+    """Counts stay whole numbers (players with no batting / bowling get 0, not NaN or 170.0)."""
+    df = df.copy()
+    for c in df.columns:
+        if _COUNT.match(c) and pd.api.types.is_numeric_dtype(df[c]):
+            df[c] = df[c].fillna(0).round().astype(int)
+    return df
 
 
 BATTING_VIEW = ["player", "role", "last_team", "matches", "bat_inns", "bat_runs", "bat_balls", "bat_avg", "bat_sr",
                 "bat_fours", "bat_sixes", "bat_boundary_pct", "bat_dot_pct", "bat_s30", "bat_s50", "bat_s100",
-                "bat_hs", "bat_balls_per_dismissal", "bat_sr_powerplay", "bat_sr_middle", "bat_sr_death",
+                "bat_hs", "bat_not_outs", "bat_balls_per_dismissal", "bat_sr_powerplay", "bat_sr_middle", "bat_sr_death",
                 "bat_usual_position", "bat_avg_in_wins", "bat_sr_in_wins", "bat_avg_in_losses", "bat_sr_in_losses",
                 "bat_out_caught", "bat_out_bowled", "bat_out_lbw", "bat_out_run_out", "bat_out_stumped",
                 "bat_bat_impact", "impact_score", "pom", "win_pct"]
@@ -61,7 +76,7 @@ BOWLING_VIEW = ["player", "role", "last_team", "matches", "bowl_inns", "bowl_ove
                 "bowl_econ", "bowl_avg", "bowl_sr", "bowl_dot_pct", "bowl_boundary_pct", "bowl_wides_per_over",
                 "bowl_noballs_per_over", "bowl_econ_powerplay", "bowl_wkts_powerplay", "bowl_econ_middle",
                 "bowl_wkts_middle", "bowl_econ_death", "bowl_wkts_death", "bowl_hauls_3w", "bowl_hauls_4w",
-                "bowl_best", "bowl_maidens", "bowl_wkt_caught", "bowl_wkt_bowled", "bowl_wkt_lbw",
+                "bowl_hauls_5w", "bowl_best", "bowl_maidens", "bowl_wkt_caught", "bowl_wkt_bowled", "bowl_wkt_lbw",
                 "bowl_wkt_stumped", "bowl_bowl_impact", "impact_score", "pom", "win_pct"]
 FIELDING_VIEW = ["player", "role", "last_team", "matches", "catches", "run_outs", "stumpings", "dismissals"]
 OVERVIEW_VIEW = ["player", "role", "roles", "last_team", "matches", "win_pct", "pom", "bat_runs", "bat_balls",
@@ -180,7 +195,7 @@ LEADERBOARDS = {
     "Most runs": dict(side="bat", sort="bat_runs", asc=False, min_col="bat_balls", min_val=1,
                       cols=["bat_inns", "bat_runs", "bat_avg", "bat_sr", "bat_s50", "bat_s100"]),
     "Most wickets": dict(side="bowl", sort="bowl_wkts", asc=False, min_col="bowl_balls", min_val=1,
-                         cols=["bowl_inns", "bowl_wkts", "bowl_econ", "bowl_avg", "bowl_hauls_4w"]),
+                         cols=["bowl_inns", "bowl_wkts", "bowl_econ", "bowl_avg", "bowl_hauls_4w", "bowl_hauls_5w"]),
     "Six hitters": dict(side="bat", sort="bat_sixes", asc=False, min_col="bat_balls", min_val=1,
                         cols=["bat_balls", "bat_sixes", "bat_sr", "bat_boundary_pct"]),
     "Highest impact (per 100 balls)": dict(side="both", sort="impact_score", asc=False, min_col="total_balls",

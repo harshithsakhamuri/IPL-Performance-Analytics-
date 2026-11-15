@@ -61,7 +61,7 @@ def player_match_values(balls: pd.DataFrame, mp: pd.DataFrame) -> pd.DataFrame:
     """Value per (match, player) for every XI appearance (0 if they neither batted nor bowled)."""
     bv = balls.groupby(["match_id", "batter"]).agg(bat_value=("bat_value", "sum"), faced=("ball_faced", "sum"))
     bv.index.names = ["match_id", "player"]
-    wv = balls.groupby(["match_id", "bowler"]).agg(bowl_value=("bowl_value", "sum"), bowled=("legal_ball", "sum"))
+    wv = balls.groupby(["match_id", "bowler"]).agg(bowl_value=("bowl_value", "sum"), bowled=("counted_ball", "sum"))
     wv.index.names = ["match_id", "player"]
     a = mp[["match_id", "date", "venue", "player", "fid"]].set_index(["match_id", "player"])
     a = a.join(bv).join(wv).fillna({"bat_value": 0, "bowl_value": 0, "faced": 0, "bowled": 0})
@@ -275,6 +275,11 @@ def recommend_xi(t: dict, squad: list[str], opponent_fid: str | None = None, ven
                  opponent_xi: list[str] | None = None) -> XIResult:
     cfg = cfg or XIConfig()
     squad = list(dict.fromkeys(p.strip() for p in squad if p and p.strip()))
+    if not squad:
+        empty = pd.DataFrame(columns=["player", "batting_role", "bowling_option", "is_keeper", "form", "venue_score",
+                                      "matchup_score", "total", "rank", "recent_matches", "median_position", "reason"])
+        return XIResult(xi=empty, bench=empty.copy(), constraints=pd.DataFrame(columns=["constraint", "rule", "achieved", "ok"]),
+                        warnings=["The squad is empty: enter the players available for selection."])
     balls, mp = t["balls"], t["match_players"]
     as_of = pd.Timestamp(as_of) if as_of is not None else balls.date.max() + pd.Timedelta(days=1)
     hist_balls = balls[balls.date < as_of]

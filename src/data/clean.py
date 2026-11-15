@@ -166,9 +166,18 @@ def clean_balls(raw: pd.DataFrame, matches: pd.DataFrame) -> tuple[pd.DataFrame,
     et = b["extra_type"].fillna("")
     b["legal_ball"] = ~et.isin(M.NON_LEGAL_EXTRAS)
     b["ball_faced"] = et.ne("wides")
-    b["bowler_runs"] = np.where(et.isin(M.NON_LEGAL_EXTRAS),
-                                b["batsman_run"] + b["extras_run"], b["batsman_run"])
+    # Runs charged to the bowler (Law 41): wides -> all wide runs; no-ball -> the 1-run penalty plus
+    # runs off the bat (byes / leg-byes run off a no-ball are NOT charged); byes, leg-byes and
+    # penalty runs -> nothing.
+    nb = et.eq("noballs")
+    b["noball_byes"] = np.where(nb, (b["extras_run"] - M.NOBALL_PENALTY).clip(lower=0), 0)
+    b["bowler_runs"] = np.select(
+        [et.eq("wides"), nb],
+        [b["batsman_run"] + b["extras_run"], b["batsman_run"] + np.minimum(b["extras_run"], M.NOBALL_PENALTY)],
+        default=b["batsman_run"])
     b["bowler_wicket"] = b["is_wicket"] & ~b["kind"].isin(M.NON_BOWLER_DISMISSALS)
+    # Team wicket: every dismissal except "retired hurt" (the batter may return; retired out counts)
+    b["team_wicket"] = b["is_wicket"] & ~b["kind"].isin(M.NOT_OUT_DISMISSALS)
     b["phase"] = phase_of_over(b["over"])
     b["is_four"] = b["batsman_run"].eq(4) & b["non_boundary"].eq(0)
     b["is_six"] = b["batsman_run"].eq(6) & b["non_boundary"].eq(0)
@@ -181,11 +190,59 @@ def clean_balls(raw: pd.DataFrame, matches: pd.DataFrame) -> tuple[pd.DataFrame,
     legal_in_over = b.groupby(["match_id", "innings", "over"])["legal_ball"].cumsum()
     # Umpire miscounts: a 7th+ legal ball in an over is real but flagged.
     b["excess_ball"] = b["legal_ball"] & (legal_in_over > 6)
+    # Legal balls that count toward overs (an over is 6 balls even if the umpire allowed 7)
+    b["counted_ball"] = b["legal_ball"] & ~b["excess_ball"]
 
     so = b[b["innings"] > 2].reset_index(drop=True)
     b = b[b["innings"] <= 2].reset_index(drop=True)
     b = add_batting_positions(b)
     return b, so
+
+
+def add_scheduled_overs(matches: pd.DataFrame, balls: pd.DataFrame) -> pd.DataFrame:
+    """Infer the overs available to each innings (rain-reduced matches are not always flagged D/L).
+
+    First innings: 20 overs unless it ended short without being all out (<= 19 overs, allowing for a
+    one-ball umpire miscount), in which case its overs were reduced to the next whole over.
+    Second innings: same as the first unless D/L applied; for D/L chases that were not completed
+    (chasing side lost, not all out) the overs used are taken as the revised allocation; otherwise unknown.
+    """
+    g = balls.groupby(["match_id", "innings"])
+    inn = pd.DataFrame({"legal": g["counted_ball"].sum(), "wk": g["team_wicket"].sum()}).reset_index()
+    i1 = inn[inn.innings == 1].set_index("match_id")
+    i2 = inn[inn.innings == 2].set_index("match_id")
+    m = matches.copy()
+    l1 = m.match_id.map(i1["legal"])
+    w1 = m.match_id.map(i1["wk"])
+    short1 = (l1 <= 114) & (w1 < 10)
+    sched1 = np.where(short1, np.ceil(l1 / 6) * 6, 120.0)
+    l2 = m.match_id.map(i2["legal"])
+    w2 = m.match_id.map(i2["wk"])
+    chase_lost = m.has_result & (m.winning_team_fid == m.bat_first_fid)
+    sched2 = np.where(~m.is_dl, sched1,
+                      np.where(chase_lost & (w2 < 10), np.ceil(l2 / 6) * 6, np.nan))
+    m["scheduled_balls_1"] = sched1
+    m["scheduled_balls_2"] = sched2
+    m["is_reduced"] = m.is_dl | (m["scheduled_balls_1"] < 120) | (pd.Series(sched2, index=m.index) < 120)
+    return m
+
+
+def infer_match_keepers(mp: pd.DataFrame, k: pd.DataFrame) -> pd.Series:
+    """Who kept wicket in each team-match (bool per match_players row).
+
+    A stumping identifies the keeper directly. Otherwise, a player who made a stumping for the same
+    franchise in the same season and is in this XI is taken as the keeper (if several, the one with
+    the most stumpings that season). Covers ~80% of team-matches; the rest stay unknown.
+    """
+    kk = k[~k["is_substitute"]].merge(mp[["match_id", "season"]].drop_duplicates(), on="match_id")
+    ts = kk.groupby(["fid", "season", "player"]).size().rename("st_season")
+    direct = set(zip(kk.match_id, kk.player))
+    x = mp[["match_id", "fid", "season", "player"]].join(ts, on=["fid", "season", "player"])
+    x["direct"] = [(m, p) in direct for m, p in zip(x.match_id, x.player)]
+    cand = x[x.st_season.notna()].sort_values(["direct", "st_season"], ascending=False)
+    chosen = cand.drop_duplicates(["match_id", "fid"])
+    keep = set(zip(chosen.match_id, chosen.player))
+    return pd.Series([(m, p) in keep for m, p in zip(mp.match_id, mp.player)], index=mp.index)
 
 
 def batting_positions(balls: pd.DataFrame) -> pd.DataFrame:
@@ -232,6 +289,7 @@ def build_tables(raw_matches: pd.DataFrame, raw_balls: pd.DataFrame) -> dict[str
     # Correct batting-first team from ball data where available.
     first = balls[balls["innings"] == 1].groupby("match_id")["batting_fid"].first()
     matches["bat_first_fid"] = matches["match_id"].map(first).fillna(matches["bat_first_fid"])
+    matches = add_scheduled_overs(matches, balls)
 
     mp = build_match_players(matches)
     k = keepers(balls)
@@ -243,6 +301,7 @@ def build_tables(raw_matches: pd.DataFrame, raw_balls: pd.DataFrame) -> dict[str
     # Stumpings are rare, so per-match detection misses most keepers. A player
     # who has ever made a stumping is treated as a keeper option (career flag).
     mp["career_keeper"] = mp["player"].isin(set(k["player"]))
+    mp["kept_wicket"] = infer_match_keepers(mp, k)
     pos = batting_positions(balls)
     mp = mp.merge(pos[["match_id", "player", "batting_position"]], on=["match_id", "player"], how="left")
 

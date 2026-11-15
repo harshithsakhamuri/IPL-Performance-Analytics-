@@ -31,10 +31,11 @@ def aggression(balls_left: int, wickets_left: int) -> float:
 
 
 def suggest_batters(hist_balls: pd.DataFrame, pairs: pd.DataFrame, remaining: list[str], next_over: int,
-                    balls_left: int, wickets_left: int, upcoming_bowlers: list[str] | None = None) -> pd.DataFrame:
+                    balls_left: int, wickets_left: int, upcoming_bowlers: list[str] | None = None,
+                    total_overs: int = 20) -> pd.DataFrame:
     if not remaining:
         return pd.DataFrame(columns=["batter", "score", "reasons"])
-    phase = phase_name(min(next_over, 19))
+    phase = phase_name(min(next_over, total_overs - 1), total_overs)
     b = hist_balls[hist_balls.batter.isin(remaining)]
     lg = hist_balls[hist_balls.phase == phase]
     lg_sr = 100 * lg.batsman_run.sum() / max(lg.ball_faced.sum(), 1)
@@ -53,7 +54,7 @@ def suggest_batters(hist_balls: pd.DataFrame, pairs: pd.DataFrame, remaining: li
         overall_sr = (tot_r + K_PHASE * REPLACEMENT_SR * lg_all_sr / 100) / (tot_b + K_PHASE) * 100
         prior_phase_sr = overall_sr * lg_sr / lg_all_sr
         sr = (r + K_PHASE * prior_phase_sr / 100) / (n + K_PHASE) * 100
-        outs = float((mine.player_out == p).sum())
+        outs = float(mine.batter_out.sum()) if "batter_out" in mine else float((mine.player_out == p).sum())
         bpd = (tot_b + K_PHASE) / (outs + K_PHASE / (REPLACEMENT_BPD * lg_bpd))
         mu, mu_notes = 0.0, []
         if upcoming_bowlers and p in base.index:

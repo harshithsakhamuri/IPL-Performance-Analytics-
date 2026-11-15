@@ -73,7 +73,8 @@ def infer_roles(balls: pd.DataFrame, mp: pd.DataFrame, keepers: pd.DataFrame,
     - bowling option: >= 9 legal balls bowled per match (1.5 overs)
     - bowler: >= 12 balls per match; all-rounder: bowler who also bats in the top 7
       and faces >= 8 balls per match
-    - keeper: a stumping in the window, or >= 3 career stumpings
+    - keeper: a stumping in the window, or >= 3 career stumpings with the last one no more than
+      2 seasons before the window
     """
     last = mp.groupby("player").season.max()
     window_start = (last - recent_seasons + 1).rename("start")
@@ -88,11 +89,14 @@ def infer_roles(balls: pd.DataFrame, mp: pd.DataFrame, keepers: pd.DataFrame,
     death_share = div(bw[bw.phase == "Death"].groupby("batter").ball_faced.sum(), faced)
     bo = balls.join(window_start, on="bowler")
     bo = bo[bo.season >= bo.start]
-    bowled = bo.groupby("bowler").legal_ball.sum()
+    bowled = bo.groupby("bowler").counted_ball.sum()
 
     kw = keepers.join(window_start, on="player")
     st_window = kw[kw.match_id.isin(mpw.match_id) & kw.player.isin(mpw.player)]
     st_window = st_window.merge(mpw[["match_id", "player"]], on=["match_id", "player"]).groupby("player").size()
+    # last season in which the player made a stumping
+    k_season = keepers.merge(mp[["match_id", "season"]].drop_duplicates(), on="match_id", how="left")
+    last_st = k_season.groupby("player").season.max()
     st_career = keepers.groupby("player").size()
 
     t = pd.DataFrame({"matches_window": matches})
@@ -100,7 +104,14 @@ def infer_roles(balls: pd.DataFrame, mp: pd.DataFrame, keepers: pd.DataFrame,
     t["balls_faced_pm"] = div(faced.reindex(t.index).fillna(0), t["matches_window"])
     t["balls_bowled_pm"] = div(bowled.reindex(t.index).fillna(0), t["matches_window"])
     t["death_share"] = death_share.reindex(t.index)
-    t["is_keeper"] = (st_window.reindex(t.index).fillna(0) >= 1) | (st_career.reindex(t.index).fillna(0) >= 3)
+    # Keeper: a stumping in the recent window, or an established keeper (>= 3 career stumpings) whose
+    # last stumping is within 2 seasons of the window (so ex-keepers like AB de Villiers drop out).
+    recent_keeper = (st_career.reindex(t.index).fillna(0) >= 3) &                     (last_st.reindex(t.index) >= (window_start.reindex(t.index) - 2))
+    # kept wicket in >= 25% of their matches in the window (inferred per match from stumpings)
+    kept = mpw.groupby("player").kept_wicket.mean() if "kept_wicket" in mpw else pd.Series(dtype=float)
+    t["keeper_share"] = kept.reindex(t.index).fillna(0.0)
+    t["is_keeper"] = ((st_window.reindex(t.index).fillna(0) >= 1) | recent_keeper.fillna(False)
+                      | (t["keeper_share"] >= 0.25))
     t["bowling_option"] = t["balls_bowled_pm"] >= 9
     t["batting_role"] = [_batting_role(p) for p in t["median_position"].astype(float)]
 

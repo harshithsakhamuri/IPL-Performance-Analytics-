@@ -143,8 +143,13 @@ def test_bowler_runs(tables):
     b = tables["balls"]
     not_charged = b.extra_type.isin(["byes", "legbyes", "penalty"]).fillna(False)
     assert (b.bowler_runs[not_charged] == b.batsman_run[not_charged]).all()
-    charged = b.extra_type.isin(["wides", "noballs"]).fillna(False)
-    assert (b.bowler_runs[charged] == b.total_run[charged]).all()
+    wides = b.extra_type.eq("wides").fillna(False)
+    assert (b.bowler_runs[wides] == b.total_run[wides]).all()
+    # no-ball: penalty (1) + runs off the bat; byes / leg-byes run off a no-ball are not the bowler's
+    nb = b.extra_type.eq("noballs").fillna(False)
+    assert (b.bowler_runs[nb] == b.batsman_run[nb] + 1).all()
+    assert (b.noball_byes[nb] == b.extras_run[nb] - 1).all()
+    assert b.noball_byes[nb].gt(0).sum() == 16
     plain = b.extra_type.isna()
     assert (b.bowler_runs[plain] == b.total_run[plain]).all()
 
@@ -232,3 +237,36 @@ def test_cricsheet_conversion():
     assert balls[0]["extra_type"] == "wides" and balls[0]["ballnumber"] == 1
     assert balls[1]["isWicketDelivery"] == 1 and balls[1]["fielders_involved"] == "F"
     assert balls[1]["BattingTeam"] == "Chennai Super Kings"
+
+
+def test_team_wicket_excludes_retired_hurt(tables):
+    b = tables["balls"]
+    rh = b.kind.eq("retired hurt").fillna(False)
+    assert rh.sum() == 13 and not b.team_wicket[rh].any()
+    assert b.team_wicket[b.kind.eq("retired out").fillna(False)].all()
+
+
+def test_counted_balls(tables):
+    b = tables["balls"]
+    assert (b.counted_ball == (b.legal_ball & ~b.excess_ball)).all()
+    assert b[b.counted_ball].groupby(["match_id", "innings", "over"]).size().max() == 6
+
+
+def test_reduced_overs_detected(tables):
+    m = tables["matches"].set_index("match_id")
+    assert m.is_dl.sum() == 19
+    assert m.is_reduced.sum() == 28
+    assert m.loc[598068, "scheduled_balls_1"] == 48      # 8-over match, 2013
+    assert m.loc[336010, "scheduled_balls_1"] == 96      # 16 overs a side, 2008
+    assert m.loc[336010, "scheduled_balls_2"] == 96
+    assert m.loc[1312200, "scheduled_balls_1"] == 120 and not m.loc[1312200, "is_reduced"]
+    assert m.loc[335987, "scheduled_balls_1"] == 120     # 119 balls = umpire miscount, not reduced
+
+
+def test_inferred_keepers(tables):
+    mp = tables["match_players"]
+    per_team = mp.groupby(["match_id", "fid"]).kept_wicket.sum()
+    assert per_team.max() == 1                   # never two keepers in one XI
+    assert per_team.mean() > 0.75                # inferred for most team-matches
+    f = mp[mp.match_id == 1312200].set_index("player")
+    assert f.loc["SV Samson", "kept_wicket"] and f.loc["WP Saha", "kept_wicket"]

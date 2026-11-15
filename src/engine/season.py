@@ -33,7 +33,7 @@ def player_form(balls: pd.DataFrame, match_players: pd.DataFrame, season: int, f
     bat.index.names = ["match_id", "player"]
     bowl = b[b.bowling_fid == fid].groupby(["match_id", "bowler"]).agg(wkts=("bowler_wicket", "sum"),
                                                                      conceded=("bowler_runs", "sum"),
-                                                                     bowled=("legal_ball", "sum"),
+                                                                     bowled=("counted_ball", "sum"),
                                                                      bowl_value=("bowl_value", "sum"))
     bowl.index.names = ["match_id", "player"]
     f = mp[["match_id", "date", "player", "opp_fid"]].set_index(["match_id", "player"]).join(bat).join(bowl)

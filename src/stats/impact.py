@@ -55,8 +55,9 @@ def add_impact(balls: pd.DataFrame, matches: pd.DataFrame) -> pd.DataFrame:
     b["bowl_value"] = (b["bowl_exp"] - b["bowler_runs"]
                        + WICKET_RUNS * (b["bowler_wicket"].astype(float) - legal * b["bowl_wpb"]))
 
-    res = matches.set_index("match_id")[["winning_team_fid", "has_result"]]
+    res = matches.set_index("match_id")[["winning_team_fid", "has_result", "is_reduced"]]
     w = res.reindex(b["match_id"])
+    b["is_reduced"] = w["is_reduced"].to_numpy(dtype=bool)
     has = w["has_result"].to_numpy(dtype=bool)
     b["bat_won"] = np.where(has, (b["batting_fid"].to_numpy() == w["winning_team_fid"].to_numpy()), np.nan)
     b = b.drop(columns=["bat_rpb", "bat_opb", "bowl_rpb", "bowl_wpb"])

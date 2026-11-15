@@ -32,7 +32,7 @@ def venue_avg_before(innings: pd.DataFrame, matches: pd.DataFrame) -> pd.Series:
 
     Shrunk toward the league average of all earlier first innings (pseudo-count 5).
     """
-    first = innings[(innings.innings == 1) & ~innings.is_dl].sort_values("date")
+    first = innings[(innings.innings == 1) & ~innings.is_reduced & innings.has_result].sort_values("date")
     out = {}
     m = matches.sort_values(["date", "match_id"])
     for date, day in m.groupby("date", sort=True):
@@ -45,10 +45,12 @@ def venue_avg_before(innings: pd.DataFrame, matches: pd.DataFrame) -> pd.Series:
 
 
 def venue_avg_for(innings: pd.DataFrame, venue: str, before=None) -> float:
-    first = innings[(innings.innings == 1) & ~innings.is_dl]
+    first = innings[(innings.innings == 1) & ~innings.is_reduced & innings.has_result]
     if before is not None:
         first = first[first.date < pd.Timestamp(before)]
     lg = first.runs.mean() if len(first) else DEFAULT_VENUE_AVG
+    if venue is None:
+        return float(lg)
     v = first[first.venue == venue].runs
     return float((v.sum() + VENUE_PRIOR_K * lg) / (len(v) + VENUE_PRIOR_K))
 
@@ -77,14 +79,15 @@ def state_frame(runs_needed, balls_left, wickets_left, target, venue_avg) -> pd.
 def chase_states(balls: pd.DataFrame, innings: pd.DataFrame, matches: pd.DataFrame,
                  venue_avg: pd.Series | None = None) -> pd.DataFrame:
     """One row per second-innings delivery (state AFTER the ball) plus the pre-innings state."""
-    ok = matches[matches.has_result & ~matches.is_dl & ~matches.is_super_over].match_id
+    # 20-over chases with a result (D/L, rain-reduced and tied/super-over matches excluded)
+    ok = matches[matches.has_result & ~matches.is_reduced & ~matches.is_super_over].match_id
     first = innings[innings.innings == 1].set_index("match_id")["runs"]
     b = balls[(balls.innings == 2) & balls.match_id.isin(ok) & balls.match_id.isin(first.index)].copy()
     b = b.sort_values(["match_id", "ball_seq"])
     g = b.groupby("match_id")
     b["cum_runs"] = g["total_run"].cumsum()
-    b["cum_wkts"] = g["is_wicket"].cumsum()
-    b["cum_legal"] = g["legal_ball"].cumsum()
+    b["cum_wkts"] = g["team_wicket"].cumsum()
+    b["cum_legal"] = g["counted_ball"].cumsum()
     b["target"] = b.match_id.map(first) + 1
     start = b.drop_duplicates("match_id")[["match_id", "season", "target", "bat_won"]].copy()
     start[["cum_runs", "cum_wkts", "cum_legal", "over", "ball_seq"]] = 0

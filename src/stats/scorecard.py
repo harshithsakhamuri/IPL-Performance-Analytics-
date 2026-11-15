@@ -48,10 +48,10 @@ def bowling_card(inn: pd.DataFrame) -> pd.DataFrame:
     order = inn.drop_duplicates("bowler").bowler.tolist()
     b = inn.assign(wd=inn.extra_type.eq("wides").fillna(False), nb=inn.extra_type.eq("noballs").fillna(False))
     g = b.groupby("bowler")
-    ov = b.groupby(["over", "bowler"]).agg(n=("legal_ball", "sum"), r=("bowler_runs", "sum"))
+    ov = b.groupby(["over", "bowler"]).agg(n=("counted_ball", "sum"), r=("bowler_runs", "sum"))
     maidens = ((ov.n >= 6) & (ov.r == 0)).groupby(level="bowler").sum()
     t = pd.DataFrame({
-        "balls": g.legal_ball.sum(), "M": maidens, "R": g.bowler_runs.sum(), "W": g.bowler_wicket.sum(),
+        "balls": g.counted_ball.sum(), "M": maidens, "R": g.bowler_runs.sum(), "W": g.bowler_wicket.sum(),
         "0s": g.bowler_dot.sum(), "4s": g.is_four.sum(), "6s": g.is_six.sum(), "WD": g.wd.sum(), "NB": g.nb.sum(),
     }).reindex(order).fillna(0).astype(int)
     t.insert(0, "O", [overs_str(x) for x in t.balls])
@@ -60,8 +60,8 @@ def bowling_card(inn: pd.DataFrame) -> pd.DataFrame:
 
 
 def fall_of_wickets(inn: pd.DataFrame) -> pd.DataFrame:
-    d = inn.assign(cum=inn.total_run.cumsum(), legal=inn.legal_ball.astype(int).cumsum())
-    w = d[d.is_wicket & ~d.kind.isin(NOT_OUT_DISMISSALS)]
+    d = inn.assign(cum=inn.total_run.cumsum(), legal=inn.counted_ball.astype(int).cumsum())
+    w = d[d.team_wicket]
     return pd.DataFrame({"wkt": np.arange(1, len(w) + 1), "score": w.cum.to_numpy(), "player": w.player_out.to_numpy(),
                          "over": [overs_str(x) for x in w.legal]})
 
@@ -75,7 +75,7 @@ def extras_breakdown(inn: pd.DataFrame) -> dict:
 
 def manhattan(match_balls: pd.DataFrame) -> pd.DataFrame:
     g = match_balls.groupby(["innings", "batting_team", "over"])
-    t = pd.DataFrame({"runs": g.total_run.sum(), "wkts": g.is_wicket.sum()}).reset_index()
+    t = pd.DataFrame({"runs": g.total_run.sum(), "wkts": g.team_wicket.sum()}).reset_index()
     t["over_no"] = t.over + 1
     t["cum_runs"] = t.groupby("innings").runs.cumsum()
     return t
@@ -94,8 +94,8 @@ def scorecard(t: dict, match_id: int) -> dict:
         bc, dnb = batting_card(inn, xi.get(team))
         out["innings"].append({
             "innings": i, "team": team, "runs": int(inn.total_run.sum()),
-            "wkts": int((inn.is_wicket & ~inn.kind.isin(NOT_OUT_DISMISSALS)).sum()),
-            "overs": overs_str(int(inn.legal_ball.sum())), "batting": bc, "did_not_bat": dnb,
+            "wkts": int(inn.team_wicket.sum()),
+            "overs": overs_str(int(inn.counted_ball.sum())), "batting": bc, "did_not_bat": dnb,
             "bowling": bowling_card(inn), "fow": fall_of_wickets(inn), "extras": extras_breakdown(inn),
         })
     out["manhattan"] = manhattan(b)
@@ -113,7 +113,7 @@ def match_ratings(match_balls: pd.DataFrame) -> pd.DataFrame:
                                                     exp_runs=("bat_exp", "sum"), bat_value=("bat_value", "sum"),
                                                     out=("batter_out", "sum"))
     bat.index.names = ["player", "team"]
-    bowl = b.groupby(["bowler", "bowling_team"]).agg(balls_bowled=("legal_ball", "sum"), conceded=("bowler_runs", "sum"),
+    bowl = b.groupby(["bowler", "bowling_team"]).agg(balls_bowled=("counted_ball", "sum"), conceded=("bowler_runs", "sum"),
                                                      exp_conceded=("bowl_exp", "sum"), wkts=("bowler_wicket", "sum"),
                                                      bowl_value=("bowl_value", "sum"))
     bowl.index.names = ["player", "team"]

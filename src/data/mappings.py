@@ -198,6 +198,7 @@ PLAYOFF_LABELS: frozenset[str] = frozenset({
 SEASON_MAP: dict[str, int] = {"2007/08": 2008, "2009/10": 2010, "2020/21": 2020}
 
 NON_LEGAL_EXTRAS: frozenset[str] = frozenset({"wides", "noballs"})
+NOBALL_PENALTY = 1  # runs; any further extras on a no-ball are byes / leg-byes
 NON_BOWLER_DISMISSALS: frozenset[str] = frozenset(
     {"run out", "retired hurt", "retired out", "obstructing the field"}
 )

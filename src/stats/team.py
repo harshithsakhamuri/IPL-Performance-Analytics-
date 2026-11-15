@@ -39,14 +39,19 @@ def innings_summary(balls: pd.DataFrame, matches: pd.DataFrame) -> pd.DataFrame:
         "bowling_fid": g["bowling_fid"].first(),
         "batting_team": g["batting_team"].first(),
         "runs": g["total_run"].sum().astype(int),
-        "wkts": g["is_wicket"].sum().astype(int),
-        "legal_balls": g["legal_ball"].sum().astype(int),
+        "wkts": g["team_wicket"].sum().astype(int),          # retired hurt is not a wicket
+        "legal_balls": g["counted_ball"].sum().astype(int),  # umpire 7th balls not counted
         "extras": g["extras_run"].sum().astype(int),
     }).reset_index()
     s["all_out"] = s["wkts"] >= 10
-    ctx = matches.set_index("match_id")[["date", "season", "venue", "match_stage", "is_dl", "has_result",
-                                         "winning_team_fid", "is_super_over"]]
+    ctx = matches.set_index("match_id")[["date", "season", "venue", "match_stage", "is_dl", "is_reduced",
+                                         "has_result", "winning_team_fid", "is_super_over",
+                                         "scheduled_balls_1", "scheduled_balls_2"]]
     s = s.join(ctx, on="match_id")
+    s["scheduled_balls"] = np.where(s["innings"] == 1, s["scheduled_balls_1"], s["scheduled_balls_2"])
+    s = s.drop(columns=["scheduled_balls_1", "scheduled_balls_2"])
+    # A "full" innings: all out or batted its full allocation (used for totals and par scores)
+    s["full_innings"] = s["all_out"] | (s["legal_balls"] >= s["scheduled_balls"].fillna(120))
     s["won"] = np.where(s["has_result"], s["batting_fid"] == s["winning_team_fid"], np.nan)
     return s.drop(columns="winning_team_fid")
 
@@ -84,11 +89,13 @@ def head_to_head(matches: pd.DataFrame, a: str, b: str, venue: str | None = None
 def team_phase_profile(balls: pd.DataFrame, fid: str) -> pd.DataFrame:
     """Batting and bowling per-phase run rates/wickets for a team vs the league (same balls)."""
     def agg(b):
+        if b.empty:  # e.g. a new franchise with no matches yet
+            return pd.DataFrame(columns=["runs", "balls", "wkts", "inns"], dtype=float)
         g = b.groupby("phase")
         inns = b.groupby("phase").apply(lambda d: d[["match_id", "innings"]].drop_duplicates().shape[0],
                                        include_groups=False)
-        return pd.DataFrame({"runs": g["total_run"].sum(), "balls": g["legal_ball"].sum(),
-                             "wkts": g["is_wicket"].sum(), "inns": inns})
+        return pd.DataFrame({"runs": g["total_run"].sum(), "balls": g["counted_ball"].sum(),
+                             "wkts": g["team_wicket"].sum(), "inns": inns})
     order = [p for p, _, _ in PHASES]
     bat = agg(balls[balls.batting_fid == fid]).reindex(order)
     bowl = agg(balls[balls.bowling_fid == fid]).reindex(order)
@@ -127,7 +134,7 @@ def likely_xi(match_players: pd.DataFrame, fid: str, before=None, last_n: int = 
     n = mp.match_id.nunique()
     freq = mp.groupby("player").agg(apps=("match_id", "nunique"), last_played=("date", "max"),
                                     usual_position=("batting_position", "median"),
-                                    is_keeper=("career_keeper", "any")).reset_index()
+                                    is_keeper=("kept_wicket", "any")).reset_index()
     freq["of"] = n
     freq = freq.sort_values(["apps", "last_played", "usual_position"], ascending=[False, False, True])
     xis = Counter(tuple(sorted(g.player)) for _, g in mp.groupby("match_id"))
@@ -148,7 +155,7 @@ def key_players(balls: pd.DataFrame, match_players: pd.DataFrame, fid: str, befo
     bat = b[b.batting_fid == fid].groupby("batter").agg(bat_value=("bat_value", "sum"), runs=("batsman_run", "sum"),
                                                       balls_faced=("ball_faced", "sum"))
     bowl = b[b.bowling_fid == fid].groupby("bowler").agg(bowl_value=("bowl_value", "sum"),
-                                                       wkts=("bowler_wicket", "sum"), balls_bowled=("legal_ball", "sum"),
+                                                       wkts=("bowler_wicket", "sum"), balls_bowled=("counted_ball", "sum"),
                                                        runs_conceded=("bowler_runs", "sum"))
     t = bat.join(bowl, how="outer").fillna(0)
     t["matches"] = mp.groupby("player").match_id.nunique().reindex(t.index).fillna(0).astype(int)
@@ -179,7 +186,9 @@ def batter_dismissal_profile(balls: pd.DataFrame, players: list[str]) -> pd.Data
 # --------------------------------------------------------------------------
 def points_table(matches: pd.DataFrame, innings: pd.DataFrame, season: int, upto=None,
                  league_only: bool = True) -> pd.DataFrame:
-    """Points (2 per win, 1 per no result) and NRR. All-out innings count as the full 20 overs."""
+    """Points (2 per win incl. super-over wins, 1 per no result) and NRR.
+
+    Ranking: points, then NRR. A side bowled out is charged its full allocation of overs."""
     m = matches[matches.season == season]
     if league_only:
         m = m[m.match_stage == "League"]
@@ -198,7 +207,10 @@ def points_table(matches: pd.DataFrame, innings: pd.DataFrame, season: int, upto
                 t.loc[f, "L"] += 1
     t["Pts"] = 2 * t["W"] + t["NR"]
     inn = innings[innings.match_id.isin(m.loc[m.has_result, "match_id"])].copy()
-    inn["overs_nrr"] = np.where(inn["all_out"], 20.0, inn["legal_balls"] / 6)
+    # NRR (IPL playing conditions): a side bowled out is charged its full allocation of overs;
+    # otherwise the overs actually faced. Allocations come from the (possibly reduced) schedule.
+    quota = inn["scheduled_balls"].fillna(inn["legal_balls"].where(~inn["all_out"], 120)) / 6
+    inn["overs_nrr"] = np.where(inn["all_out"], quota, inn["legal_balls"] / 6)
     sc = inn.groupby("batting_fid")[["runs", "overs_nrr"]].sum()
     co = inn.groupby("bowling_fid")[["runs", "overs_nrr"]].sum()
     t["runs_for"] = sc["runs"].reindex(teams).fillna(0).astype(int)

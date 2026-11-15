@@ -136,5 +136,27 @@ def test_points_table_2022(t):
     top = pt.set_index("fid")
     assert pt.iloc[0].fid == "GT" and top.loc["GT", "Pts"] == 20
     assert top.loc["GT", "P"] == 14
-    assert abs(top.loc["GT", "NRR"] - 0.316) < 0.01
+    assert abs(top.loc["GT", "NRR"] - 0.316) < 0.001
+    # official 2022 NRRs
+    for fid, nrr in {"RR": 0.298, "LSG": 0.251, "RCB": -0.253, "DC": 0.204}.items():
+        assert abs(top.loc[fid, "NRR"] - nrr) < 0.001, fid
     assert pt.P.sum() == 140
+
+
+def test_innings_summary_rules(t):
+    inn = t["innings"].set_index(["match_id", "innings"])
+    assert inn.legal_balls.max() == 120                       # 7th balls do not count toward overs
+    assert inn.loc[(1312200, 2), "legal_balls"] == 109        # 18.1 overs
+    rh = t["balls"][t["balls"].kind == "retired hurt"][["match_id", "innings"]].drop_duplicates()
+    for r in rh.itertuples():
+        real = t["balls"][(t["balls"].match_id == r.match_id) & (t["balls"].innings == r.innings)].team_wicket.sum()
+        assert inn.loc[(r.match_id, r.innings), "wkts"] == real
+
+
+def test_bowling_figures_rules(t):
+    b = t["balls"]
+    w = bowling_stats(b[b.match_id == 392198]).set_index("player")  # A Mishra bowled a 7-ball over
+    assert w.loc["A Mishra", "balls"] == 24 and w.loc["A Mishra", "overs"] == 4.0
+    allw = bowling_stats(b).set_index("player")
+    assert (allw.hauls_3w + allw.hauls_4w + allw.hauls_5w).sum() > 0
+    assert allw.loc["AS Joseph", "hauls_5w"] >= 1     # 6/12 in 2019

@@ -23,7 +23,7 @@ def bowling_stats(balls: pd.DataFrame) -> pd.DataFrame:
     g = b.groupby("bowler")
     t = pd.DataFrame({
         "inns": g["match_id"].nunique(),
-        "balls": g["legal_ball"].sum().astype(int),
+        "balls": g["counted_ball"].sum().astype(int),
         "runs": g["bowler_runs"].sum().astype(int),
         "wkts": g["bowler_wicket"].sum().astype(int),
         "dots": g["bowler_dot"].sum().astype(int),
@@ -45,13 +45,14 @@ def bowling_stats(balls: pd.DataFrame) -> pd.DataFrame:
     t["noballs_per_over"] = div(t["noballs"], overs)
 
     # Maidens: complete overs (6 legal balls, single bowler) with 0 runs charged
-    ov = b.groupby(["match_id", "innings", "over", "bowler"]).agg(n=("legal_ball", "sum"), r=("bowler_runs", "sum"))
+    ov = b.groupby(["match_id", "innings", "over", "bowler"]).agg(n=("counted_ball", "sum"), r=("bowler_runs", "sum"))
     maid = ((ov["n"] >= 6) & (ov["r"] == 0)).groupby(level="bowler").sum()
     t["maidens"] = maid.reindex(idx, fill_value=0).astype(int)
 
     per_match = b.groupby(["bowler", "match_id"]).agg(w=("bowler_wicket", "sum"), r=("bowler_runs", "sum"))
     t["hauls_3w"] = (per_match["w"] == 3).groupby(level="bowler").sum().reindex(idx, fill_value=0)
-    t["hauls_4w"] = (per_match["w"] >= 4).groupby(level="bowler").sum().reindex(idx, fill_value=0)
+    t["hauls_4w"] = (per_match["w"] == 4).groupby(level="bowler").sum().reindex(idx, fill_value=0)
+    t["hauls_5w"] = (per_match["w"] >= 5).groupby(level="bowler").sum().reindex(idx, fill_value=0)
     best = per_match.sort_values(["w", "r"], ascending=[False, True]).groupby(level="bowler").head(1)
     best = best.reset_index().set_index("bowler")
     t["best"] = (best["w"].astype(int).astype(str) + "/" + best["r"].astype(int).astype(str)).reindex(idx)
@@ -61,7 +62,7 @@ def bowling_stats(balls: pd.DataFrame) -> pd.DataFrame:
     for k in WKT_KINDS + ["other"]:
         t[f"wkt_{k}"] = (kinds[k] if k in kinds else pd.Series(dtype=int)).reindex(idx, fill_value=0)
 
-    ph = b.groupby(["bowler", "phase"]).agg(n=("legal_ball", "sum"), r=("bowler_runs", "sum"), w=("bowler_wicket", "sum"))
+    ph = b.groupby(["bowler", "phase"]).agg(n=("counted_ball", "sum"), r=("bowler_runs", "sum"), w=("bowler_wicket", "sum"))
     for name, _, _ in PHASES:
         key = name.lower()
         sub = ph.xs(name, level="phase") if name in ph.index.get_level_values("phase") else ph.iloc[0:0]
@@ -83,7 +84,7 @@ def bowling_summary_by(balls: pd.DataFrame, key: str | list[str]) -> pd.DataFram
     g = balls.groupby(keys)
     t = pd.DataFrame({
         "inns": g["match_id"].nunique(),
-        "balls": g["legal_ball"].sum().astype(int),
+        "balls": g["counted_ball"].sum().astype(int),
         "runs": g["bowler_runs"].sum().astype(int),
         "wkts": g["bowler_wicket"].sum().astype(int),
         "dots": g["bowler_dot"].sum().astype(int),

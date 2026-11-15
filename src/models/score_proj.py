@@ -35,7 +35,7 @@ def proj_frame(runs, wickets, balls_bowled, last30, venue_avg) -> pd.DataFrame:
 def last_n_legal_runs(b: pd.DataFrame, n: int = 30) -> np.ndarray:
     """Runs scored since the state after legal ball (cum_legal - n). Needs cum_runs/cum_legal columns,
     deliveries ordered within each match. Uses only deliveries up to the current one."""
-    leg = b.loc[b["legal_ball"], ["match_id", "cum_legal", "cum_runs"]]
+    leg = b.loc[b["counted_ball"], ["match_id", "cum_legal", "cum_runs"]]
     leg = leg.drop_duplicates(["match_id", "cum_legal"], keep="last").rename(
         columns={"cum_legal": "k", "cum_runs": "runs_at_k"})
     back = pd.DataFrame({"match_id": b["match_id"].to_numpy(), "k": (b["cum_legal"] - n).to_numpy()})
@@ -47,15 +47,15 @@ def last_n_legal_runs(b: pd.DataFrame, n: int = 30) -> np.ndarray:
 def first_innings_states(balls: pd.DataFrame, innings: pd.DataFrame, matches: pd.DataFrame,
                          venue_avg: pd.Series) -> pd.DataFrame:
     """States after each first-innings ball (plus start). Only complete, non-D/L innings."""
-    inn1 = innings[(innings.innings == 1) & ~innings.is_dl]
+    inn1 = innings[(innings.innings == 1) & ~innings.is_reduced]  # 20-over innings only
     complete = inn1[(inn1.legal_balls >= 120) | inn1.all_out]
     ok = set(complete.match_id) & set(matches[matches.has_result | (matches.won_by == "SuperOver")].match_id)
     final = complete.set_index("match_id")["runs"]
     b = balls[(balls.innings == 1) & balls.match_id.isin(ok)].sort_values(["match_id", "ball_seq"]).copy()
     g = b.groupby("match_id")
     b["cum_runs"] = g["total_run"].cumsum()
-    b["cum_wkts"] = g["is_wicket"].cumsum()
-    b["cum_legal"] = g["legal_ball"].cumsum()
+    b["cum_wkts"] = g["team_wicket"].cumsum()
+    b["cum_legal"] = g["counted_ball"].cumsum()
     b["last30"] = last_n_legal_runs(b)
     start = b.drop_duplicates("match_id")[["match_id", "season"]].copy()
     start[["cum_runs", "cum_wkts", "cum_legal", "last30", "ball_seq"]] = 0

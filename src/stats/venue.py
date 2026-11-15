@@ -16,18 +16,18 @@ def _window(df: pd.DataFrame, seasons=None, before=None) -> pd.DataFrame:
     return df
 
 
-def venue_summary(innings: pd.DataFrame, matches: pd.DataFrame, balls: pd.DataFrame, venue: str,
+def venue_summary(innings: pd.DataFrame, matches: pd.DataFrame, balls: pd.DataFrame, venue: str | None,
                   seasons=None, before=None) -> dict:
-    """Headline numbers for one venue. Every rate comes with its sample size."""
-    m = _window(matches[matches.venue == venue], seasons, before)
-    inn = _window(innings[innings.venue == venue], seasons, before)
+    """Headline numbers for one venue (venue=None: all venues). Every rate comes with its sample size."""
+    m = _window(matches if venue is None else matches[matches.venue == venue], seasons, before)
+    inn = _window(innings if venue is None else innings[innings.venue == venue], seasons, before)
     res = m[m.has_result & ~m.is_super_over]
-    first = inn[(inn.innings == 1) & ~inn.is_dl]
+    first = inn[(inn.innings == 1) & ~inn.is_reduced & inn.has_result]
     chase_wins = int((res.winning_team_fid != res.bat_first_fid).sum())
     tw = res[res.toss_decision == "bat"]
     tf = res[res.toss_decision == "field"]
     out = {
-        "venue": venue,
+        "venue": venue or "All venues",
         "matches": len(m),
         "avg_first_innings": float(first.runs.mean()) if len(first) else float("nan"),
         "median_first_innings": float(first.runs.median()) if len(first) else float("nan"),
@@ -41,12 +41,13 @@ def venue_summary(innings: pd.DataFrame, matches: pd.DataFrame, balls: pd.DataFr
         "n_toss_field": len(tf),
         "toss_winner_win_pct": 100 * sdiv((res.winning_team_fid == res.toss_winner_fid).sum(), len(res)),
     }
-    b = _window(balls[balls.venue == venue], seasons, before)
+    b = _window(balls if venue is None else balls[balls.venue == venue], seasons, before)
     out["phases"] = phase_table(b)
     cols = ["date", "season", "batting_team", "innings", "runs", "wkts", "legal_balls"]
-    full = inn[~inn.is_dl]
-    out["highest"] = full.nlargest(5, "runs")[cols]
-    out["lowest"] = full[full.all_out | (full.legal_balls >= 120)].nsmallest(5, "runs")[cols]
+    out["highest"] = inn.nlargest(5, "runs")[cols]
+    # Lowest totals: only innings that were completed (all out or full allocation), not curtailed chases
+    full = inn[inn.full_innings & ~inn.is_reduced]
+    out["lowest"] = full.nsmallest(5, "runs")[cols]
     return out
 
 
@@ -57,8 +58,8 @@ def phase_table(balls: pd.DataFrame) -> pd.DataFrame:
     g = balls.groupby("phase")
     inns = balls.groupby("phase").apply(lambda d: d[["match_id", "innings"]].drop_duplicates().shape[0],
                                        include_groups=False)
-    t = pd.DataFrame({"runs": g["total_run"].sum(), "balls": g["legal_ball"].sum(),
-                      "wkts": g["is_wicket"].sum(), "inns": inns}).reindex(order)
+    t = pd.DataFrame({"runs": g["total_run"].sum(), "balls": g["counted_ball"].sum(),
+                      "wkts": g["team_wicket"].sum(), "inns": inns}).reindex(order)
     t["runs_per_inns"] = div(t["runs"], t["inns"])
     t["wkts_per_inns"] = div(t["wkts"], t["inns"])
     t["rpo"] = 6 * div(t["runs"], t["balls"])
@@ -69,7 +70,7 @@ def phase_table(balls: pd.DataFrame) -> pd.DataFrame:
 def venues_overview(innings: pd.DataFrame, matches: pd.DataFrame, seasons=None, before=None) -> pd.DataFrame:
     m = _window(matches, seasons, before)
     inn = _window(innings, seasons, before)
-    first = inn[(inn.innings == 1) & ~inn.is_dl]
+    first = inn[(inn.innings == 1) & ~inn.is_reduced & inn.has_result]
     res = m[m.has_result & ~m.is_super_over]
     t = pd.DataFrame({
         "matches": m.groupby("venue").size(),
@@ -83,7 +84,7 @@ def venues_overview(innings: pd.DataFrame, matches: pd.DataFrame, seasons=None, 
     return t.sort_values("matches", ascending=False).reset_index()
 
 
-def toss_recommendation(matches: pd.DataFrame, venue: str, before=None, recent_seasons: int = 3,
+def toss_recommendation(matches: pd.DataFrame, venue: str | None, before=None, recent_seasons: int = 3,
                         prior_strength: float = 20.0) -> dict:
     """Recommend bat/field from chasing win % at the venue in recent seasons.
 
@@ -99,8 +100,8 @@ def toss_recommendation(matches: pd.DataFrame, venue: str, before=None, recent_s
     recent = hist[hist.season > latest - recent_seasons]
     chase = lambda d: (d.winning_team_fid != d.bat_first_fid)  # noqa: E731
     lg_n, lg_w = len(recent), int(chase(recent).sum())
-    v_recent = recent[recent.venue == venue]
-    v_all = hist[hist.venue == venue]
+    v_recent = recent if venue is None else recent[recent.venue == venue]
+    v_all = hist if venue is None else hist[hist.venue == venue]
     vr_n, vr_w = len(v_recent), int(chase(v_recent).sum())
     va_n, va_w = len(v_all), int(chase(v_all).sum())
     p_league = sdiv(lg_w, lg_n)
@@ -136,11 +137,13 @@ def par_curve(balls: pd.DataFrame, venue: str | None = None, innings: int = 2, s
         b = b[b.date < pd.Timestamp(before)]
     if exclude_dl_ids:
         b = b[~b.match_id.isin(exclude_dl_ids)]
+    if "is_reduced" in b:
+        b = b[~b.is_reduced]  # rain-reduced / D/L matches distort over-by-over progressions
     if successful and "bat_won" in b:
         b = b[b.bat_won == 1]
     if b.empty:
         return pd.DataFrame(columns=["over", "median", "p25", "p75", "n", "wkts_median"])
-    per = b.groupby(["match_id", "over"]).agg(r=("total_run", "sum"), w=("is_wicket", "sum")).reset_index()
+    per = b.groupby(["match_id", "over"]).agg(r=("total_run", "sum"), w=("team_wicket", "sum")).reset_index()
     per["cum"] = per.groupby("match_id")["r"].cumsum()
     per["cum_w"] = per.groupby("match_id")["w"].cumsum()
     g = per.groupby("over")

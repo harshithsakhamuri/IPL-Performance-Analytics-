@@ -39,7 +39,9 @@ def review_bowling(t: dict, match_id: int, top: int = 3) -> pd.DataFrame:
         bowlers = xi[inn.bowling_team.iloc[0]]
         for ov, od in inn.groupby("over", sort=True):
             before = inn[inn.ball_seq < od.ball_seq.min()]
-            s = innings_state(before, i, target)
+            sched = m.scheduled_balls_1 if i == 1 else m.scheduled_balls_2
+            overs = int(sched // 6) if pd.notna(sched) else 20
+            s = innings_state(before, i, target, total_overs=overs)
             s.striker, s.non_striker = od.batter.iloc[0], od.non_striker.iloc[0]
             sug = suggest_bowlers(hist, pairs, s, bowlers, int(ov), top=0)
             actual = od.bowler.iloc[0]
@@ -52,7 +54,7 @@ def review_bowling(t: dict, match_id: int, top: int = 3) -> pd.DataFrame:
                 "suggested": ", ".join(sug.bowler.head(top)),
                 "exp_runs_actual": float(act.exp_runs.iloc[0]) if len(act) else None,
                 "exp_runs_best": float(best.exp_runs) if best is not None else None,
-                "runs_conceded": int(od.total_run.sum()), "wkts": int(od.is_wicket.sum()),
+                "runs_conceded": int(od.total_run.sum()), "wkts": int(od.team_wicket.sum()),
             })
     return pd.DataFrame(rows)
 
@@ -76,7 +78,9 @@ def turning_points(t: dict, models: dict, match_id: int, top: int = 5) -> tuple[
     m = t["matches"].set_index("match_id").loc[match_id]
     va = venue_avg_for(t["innings"], m.venue, before=m.date)
     i1, i2 = mb[mb.innings == 1], mb[mb.innings == 2]
-    wp = match_win_prob(models, i1, i2 if len(i2) else None, va)
+    b1 = int(m.scheduled_balls_1) if pd.notna(m.scheduled_balls_1) else 120
+    b2 = int(m.scheduled_balls_2) if pd.notna(m.scheduled_balls_2) else b1
+    wp = match_win_prob(models, i1, i2 if len(i2) else None, va, b1, b2)
     sw = over_swings(wp)
     desc = []
     for r in sw.itertuples():

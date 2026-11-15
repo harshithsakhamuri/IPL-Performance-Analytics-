@@ -1,6 +1,6 @@
 """Next-over bowler suggestion.
 
-Eligible: fewer than 4 overs bowled and not the previous over's bowler.
+Eligible: under the one-fifth over limit (4 of 20) and did not bowl any part of the previous over.
 For each eligible bowler:
   prior     = bowler's economy / wicket rate in the upcoming phase, shrunk toward the league phase
               average (pseudo-count 60 balls; bowlers with < 60 career balls are part-timers: +30% runs prior,
@@ -14,7 +14,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from src.engine.match_state import InningsState, eligible_bowlers, phase_name
+from src.engine.match_state import InningsState, death_start, eligible_bowlers, phase_name
 from src.stats.impact import WICKET_RUNS
 
 K_PHASE = 60.0
@@ -26,9 +26,9 @@ STRIKER_WEIGHT = 0.6
 
 def bowler_phase_table(hist_balls: pd.DataFrame, bowlers: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
     b = hist_balls[hist_balls.bowler.isin(bowlers)]
-    per = b.groupby(["bowler", "phase"]).agg(balls=("legal_ball", "sum"), runs=("bowler_runs", "sum"),
+    per = b.groupby(["bowler", "phase"]).agg(balls=("counted_ball", "sum"), runs=("bowler_runs", "sum"),
                                             wkts=("bowler_wicket", "sum"))
-    lg = hist_balls.groupby("phase").agg(balls=("legal_ball", "sum"), runs=("bowler_runs", "sum"),
+    lg = hist_balls.groupby("phase").agg(balls=("counted_ball", "sum"), runs=("bowler_runs", "sum"),
                                          wkts=("bowler_wicket", "sum"))
     lg["rpb"] = lg.runs / lg.balls
     lg["wpb"] = lg.wkts / lg.balls
@@ -48,7 +48,8 @@ def _pair(pairs: pd.DataFrame, batter: str | None, bowler: str) -> tuple[int, in
 def suggest_bowlers(hist_balls: pd.DataFrame, pairs: pd.DataFrame, state: InningsState, bowlers: list[str],
                     next_over: int | None = None, top: int = 3) -> pd.DataFrame:
     over = state.next_over if next_over is None else next_over
-    phase = phase_name(over)
+    phase = phase_name(over, state.total_overs)
+    cap = state.max_overs_per_bowler
     elig = eligible_bowlers(state, bowlers)
     if not elig:
         return pd.DataFrame(columns=["bowler", "score", "exp_runs", "exp_wkts", "reasons"])
@@ -96,14 +97,14 @@ def suggest_bowlers(hist_balls: pd.DataFrame, pairs: pd.DataFrame, state: Inning
         out = regulars
     out = out.sort_values(["part_timer", "score"], ascending=[True, False]).reset_index(drop=True)
     # Note when a top death bowler might be saved
-    if over < 15 and death_econ:
+    if over < death_start(state.total_overs) and death_econ:
         best_death = sorted(death_econ, key=death_econ.get)[:2]
         for i, r in out.iterrows():
-            left = 4 - r.overs_bowled
+            left = cap - r.overs_bowled
             if r.bowler in best_death and left <= 2:
                 out.at[i, "reasons"] = r.reasons + [f"one of the best death options ({death_econ[r.bowler]:.1f} econ); "
                                                     f"only {left} over(s) left: consider saving"]
-    out["overs_left"] = 4 - out["overs_bowled"]
+    out["overs_left"] = cap - out["overs_bowled"]
     out["rank"] = np.arange(1, len(out) + 1)
     out["reason_text"] = out["reasons"].map(lambda r: "; ".join(r))
     return out.head(top) if top else out
