@@ -1,0 +1,10 @@
+pandas>=2.1,<4
+numpy>=1.26
+# pyarrow pinned: newer builds (26.x) have DLLs blocked by Windows Smart App Control on this machine
+pyarrow==19.0.1
+scikit-learn>=1.4
+xgboost>=2.0
+streamlit>=1.32
+plotly>=5.18
+joblib>=1.3
+pytest>=8.0
